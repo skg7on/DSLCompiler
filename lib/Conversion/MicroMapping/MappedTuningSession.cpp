@@ -1202,9 +1202,23 @@ runMappedTuningSessionImpl(ModuleOp source, const perf::SearchSpace &space,
         available &=
             bool(perf::resolveMetric(it->ranking.metrics, secondary).value);
       if (!available) {
+        // A workload with no canonical operation count has no measurable
+        // throughput. Name that gap rather than reporting a generic miss: the
+        // latency is real and the missing fact is the count.
+        const bool throughputObjective =
+            space.objective.primaryMetric == "measured_gflops" ||
+            llvm::is_contained(space.objective.secondaryMetrics,
+                               "measured_gflops");
+        const bool measuredWithoutCount = throughputObjective &&
+                                          it->ranking.metrics.measuredNs &&
+                                          !it->ranking.metrics.measuredGflops;
         it->ranking.rejectionReason =
-            "measurement_unavailable: candidate has no value for every "
-            "objective metric";
+            measuredWithoutCount
+                ? "measurement_unavailable: measured_gflops requires a "
+                  "workload operation count, which this source does not "
+                  "declare"
+                : "measurement_unavailable: candidate has no value for every "
+                  "objective metric";
         report.unrankable.push_back(std::move(*it));
         it = report.ranked.erase(it);
       } else {

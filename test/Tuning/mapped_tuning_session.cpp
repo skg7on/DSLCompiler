@@ -656,6 +656,99 @@ TEST(MappedTuningSessionTest,
     EXPECT_TRUE(selected.executable);
 }
 
+/// Throughput is only measurable when the workload declares an operation
+/// count. An elementwise source declares none, so a measured_gflops objective
+/// leaves the candidate unrankable and names the missing count instead of
+/// accepting a provider value or ranking a zero.
+TEST(MappedTuningSessionTest,
+     MeasuredThroughputObjectiveStaysUnrankableWithoutAWorkloadCount) {
+  mlir::DialectRegistry registry;
+  registry.insert<mlir::llk::LLKDialect, mlir::micro::MicroDialect,
+                  mlir::func::FuncDialect, mlir::linalg::LinalgDialect,
+                  mlir::tensor::TensorDialect, mlir::arith::ArithDialect>();
+  mlir::MLIRContext context(registry);
+  context.loadAllAvailableDialects();
+  auto source = parseElementwiseSource(context);
+  ASSERT_TRUE(source);
+  auto target = mlir::llk::target::avx2::createMappingTarget(LLK_SOURCE_DIR);
+  ASSERT_TRUE(bool(target)) << llvm::toString(target.takeError());
+  auto contract = describeElementwise(*source);
+  ASSERT_TRUE(bool(contract)) << llvm::toString(contract.takeError());
+
+  using namespace mlir::llk::tuning;
+  auto options = elementwiseOptions();
+  options.executable = true;
+#if defined(__x86_64__) || defined(_M_X64)
+  options.backend = ::llk::MappedBackend::SelectedTarget;
+#else
+  options.backend = ::llk::MappedBackend::Reference;
+#endif
+  options.measureTop = 1;
+  options.measurement.inputs = [](const ::llk::KernelAbi &abi)
+      -> llvm::Expected<OwnedInvocationBuffers> {
+    OwnedInvocationBuffers owned;
+    auto allocate = [&](const ::llk::KernelAbi::Port &port,
+                        bool initialize) -> ::llk::InvocationBuffer2D {
+      const size_t count = static_cast<size_t>(port.shape[0] * port.shape[1]);
+      owned.storage.emplace_back(count * sizeof(float));
+      auto *data = reinterpret_cast<float *>(owned.storage.back().data());
+      for (size_t i = 0; i < count; ++i)
+        data[i] = initialize ? 1.0f : 0.0f;
+      return {{data, data, 0, port.shape[0], port.shape[1], port.shape[1], 1},
+              ::llk::InvocationElementType::F32,
+              count * sizeof(float)};
+    };
+    for (size_t i = 0; i < abi.inputs.size(); ++i)
+      owned.inputs.push_back(allocate(abi.inputs[i], true));
+    for (const auto &port : abi.outputs)
+      owned.outputs.push_back(allocate(port, false));
+    return owned;
+  };
+  options.measurement.measure = [](const MappedMeasurementRequest &request)
+      -> llvm::Expected<std::optional<mlir::llk::perf::CandidateMetrics>> {
+    if (llvm::Error error =
+            request.executable.invoke(request.inputs, request.outputs))
+      return std::move(error);
+    mlir::llk::perf::CandidateMetrics measured;
+    measured.measuredNs = 100.0;
+    // A provider cannot fill the gap the workload leaves open.
+    measured.measuredGflops = 2.0;
+    return std::optional<mlir::llk::perf::CandidateMetrics>(measured);
+  };
+  options.measurement.verify =
+      [](const MappedTuningCandidate &,
+         llvm::ArrayRef<::llk::InvocationBuffer2D>,
+         llvm::ArrayRef<::llk::InvocationBuffer2D>) -> llvm::Error {
+    return llvm::Error::success();
+  };
+
+  auto space = elementwiseTiledSpace();
+  space.objective.primaryMetric = "measured_gflops";
+  space.objective.direction = mlir::llk::perf::ObjectiveDirection::Maximize;
+  auto report = mlir::llk::tuning::runMappedTuningSession(
+      *source, space, *contract, **target, options);
+  ASSERT_TRUE(bool(report)) << llvm::toString(report.takeError());
+  EXPECT_TRUE(report->ranked.empty());
+  EXPECT_FALSE(report->hasMeasuredResult);
+  EXPECT_TRUE(report->measuredCohortOnly);
+  ASSERT_FALSE(report->unrankable.empty());
+
+  const MappedTuningCandidate *measured = nullptr;
+  for (const MappedTuningCandidate &candidate : report->unrankable) {
+    EXPECT_TRUE(candidate.ranking.rejectionReason.rfind(
+                    "measurement_unavailable", 0) == 0);
+    EXPECT_FALSE(candidate.ranking.metrics.measuredGflops)
+        << "a count-less workload must not report a zero or provider value";
+    if (candidate.ranking.metrics.measuredNs)
+      measured = &candidate;
+  }
+  ASSERT_NE(measured, nullptr) << "the top candidate must have been measured";
+  EXPECT_EQ(*measured->ranking.metrics.measuredNs, 100.0);
+  EXPECT_NE(measured->ranking.rejectionReason.find("operation count"),
+            std::string::npos)
+      << measured->ranking.rejectionReason;
+}
+
 /// A mapping-owned choice that the selected plan does not consume is an
 /// unrealized axis. It rejects the candidate inside the completion evaluator,
 /// before top-K retention, rather than being filtered after the search.
