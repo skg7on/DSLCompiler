@@ -850,6 +850,15 @@ llvm::Error measureSelectedCandidates(
       metrics = (**observed).metrics;
       samples = std::move((**observed).samplesNs);
     }
+    // Throughput is derived from the workload's declared operation count and
+    // the verified latency. A provider cannot introduce its own GFLOPS, and a
+    // workload without a canonical count leaves throughput unavailable rather
+    // than reporting zero. One FLOP/ns is one GFLOP/s.
+    metrics.measuredGflops.reset();
+    if (instance->operationCount && metrics.measuredNs)
+      metrics.measuredGflops =
+          static_cast<double>(instance->operationCount->flops) /
+          *metrics.measuredNs;
     if (auto error =
             measurement.verify(candidate, buffers->inputs, buffers->outputs)) {
       reject("measurement verification: ", std::move(error));

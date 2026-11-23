@@ -485,6 +485,101 @@ TEST(MappedTuningSessionTest, MeasuresExactExecutableAndKeepsIdentity) {
   EXPECT_TRUE(noMeasuredResult->measuredCohortOnly);
 }
 
+/// Throughput is `flops / median_ns` over the workload's declared operation
+/// count. A provider that reports its own GFLOPS cannot substitute it: the
+/// workload count and the verified median are the authority.
+TEST(MappedTuningSessionTest,
+     DerivesMeasuredThroughputFromTheWorkloadFlopCount) {
+  mlir::DialectRegistry registry;
+  registry.insert<mlir::llk::LLKDialect, mlir::micro::MicroDialect,
+                  mlir::func::FuncDialect, mlir::linalg::LinalgDialect,
+                  mlir::tensor::TensorDialect, mlir::arith::ArithDialect>();
+  mlir::MLIRContext context(registry);
+  context.loadAllAvailableDialects();
+  auto source = parseSource(context);
+  ASSERT_TRUE(source);
+  auto target = mlir::llk::target::avx2::createMappingTarget(LLK_SOURCE_DIR);
+  ASSERT_TRUE(bool(target)) << llvm::toString(target.takeError());
+
+  using namespace mlir::llk::tuning;
+  MappedTuningOptions options;
+  options.source.sourceSymbol = "matmul";
+  options.source.sourceRootOrdinal = 0;
+  options.mapping.mode = mlir::llk::mapping::SearchMode::Exact;
+  options.mapping.topK = 4;
+#if defined(__x86_64__) || defined(_M_X64)
+  options.backend = ::llk::MappedBackend::SelectedTarget;
+#else
+  options.backend = ::llk::MappedBackend::Reference;
+#endif
+  options.measurement.inputs = [](const ::llk::KernelAbi &abi)
+      -> llvm::Expected<OwnedInvocationBuffers> {
+    OwnedInvocationBuffers owned;
+    auto allocate = [&](const ::llk::KernelAbi::Port &port,
+                        bool initialize) -> ::llk::InvocationBuffer2D {
+      const size_t count = static_cast<size_t>(port.shape[0] * port.shape[1]);
+      owned.storage.emplace_back(count * sizeof(float));
+      auto *data = reinterpret_cast<float *>(owned.storage.back().data());
+      for (size_t i = 0; i < count; ++i)
+        data[i] = initialize ? 3.0f : 0.0f;
+      return {{data, data, 0, port.shape[0], port.shape[1], port.shape[1], 1},
+              ::llk::InvocationElementType::F32,
+              count * sizeof(float)};
+    };
+    for (size_t i = 0; i < abi.inputs.size(); ++i) {
+      auto buffer = allocate(abi.inputs[i], i == 2);
+      if (i == 0)
+        std::fill_n(static_cast<float *>(buffer.descriptor.aligned),
+                    buffer.descriptor.size0 * buffer.descriptor.size1, 1.0f);
+      if (i == 1)
+        std::fill_n(static_cast<float *>(buffer.descriptor.aligned),
+                    buffer.descriptor.size0 * buffer.descriptor.size1, 2.0f);
+      owned.inputs.push_back(buffer);
+    }
+    for (const auto &port : abi.outputs)
+      owned.outputs.push_back(allocate(port, false));
+    return owned;
+  };
+  options.measurement.measure = [](const MappedMeasurementRequest &request)
+      -> llvm::Expected<std::optional<mlir::llk::perf::CandidateMetrics>> {
+    if (llvm::Error error =
+            request.executable.invoke(request.inputs, request.outputs))
+      return std::move(error);
+    mlir::llk::perf::CandidateMetrics measured;
+    measured.measuredNs = 100.0;
+    // A provider-supplied throughput is not evidence; the session must derive
+    // it from the workload count instead of trusting this value.
+    measured.measuredGflops = 1.0;
+    return std::optional<mlir::llk::perf::CandidateMetrics>(measured);
+  };
+  options.measurement.verify =
+      [](const MappedTuningCandidate &,
+         llvm::ArrayRef<::llk::InvocationBuffer2D>,
+         llvm::ArrayRef<::llk::InvocationBuffer2D> outputs) -> llvm::Error {
+    for (int64_t i = 0; i < outputs.front().descriptor.size0 *
+                                outputs.front().descriptor.size1;
+         ++i)
+      if (static_cast<float *>(outputs.front().descriptor.aligned)[i] != 67.0f)
+        return llvm::createStringError(llvm::inconvertibleErrorCode(),
+                                       "scalar reference mismatch");
+    return llvm::Error::success();
+  };
+  auto report = runMappedTuningSession(*source, oneCandidateSpace(),
+                                       testShape(), **target, options);
+  ASSERT_TRUE(bool(report)) << llvm::toString(report.takeError());
+  ASSERT_EQ(report->ranked.size(), 1u)
+      << (report->rejected.empty() ? ""
+                                   : report->rejected.back().rejectionReason);
+  const mlir::llk::perf::CandidateMetrics &metrics =
+      report->ranked.front().ranking.metrics;
+  ASSERT_TRUE(metrics.measuredNs);
+  EXPECT_EQ(*metrics.measuredNs, 100.0);
+  ASSERT_TRUE(metrics.measuredGflops)
+      << "a static contraction must report measured throughput";
+  // 2 * M * N * K = 2 * 8 * 16 * 32 = 8192 FLOPs over 100 ns = 81.92 GFLOP/s.
+  EXPECT_DOUBLE_EQ(*metrics.measuredGflops, 81.92);
+}
+
 /// The contract-based overload takes a source family that is not a contraction:
 /// four tile bindings realize four schedules of one source and all enter the
 /// existing complete-plan search.
@@ -1153,12 +1248,18 @@ TEST(MappedTuningSessionTest,
   for (const auto &placement : reused->ranked.front().plan.placements)
     EXPECT_FALSE(placement.measuredCycles);
 
-  // A whole-kernel latency record cannot fabricate a missing secondary metric.
+  // Throughput is derived from the workload count and the verified median, so
+  // a measured_gflops objective is satisfiable without a provider supplying it.
+  // A workload with no canonical count leaves the metric unavailable, so the
+  // objective stays unrankable rather than ranking an invented zero.
   space.objective.secondaryMetrics = {"measured_gflops"};
-  auto missing = run();
-  ASSERT_TRUE(bool(missing)) << llvm::toString(missing.takeError());
-  EXPECT_TRUE(missing->ranked.empty());
-  EXPECT_EQ(missing->unrankable.size(), 1u);
+  auto throughput = run();
+  ASSERT_TRUE(bool(throughput)) << llvm::toString(throughput.takeError());
+  ASSERT_EQ(throughput->ranked.size(), 1u);
+  ASSERT_TRUE(throughput->ranked.front().ranking.metrics.measuredGflops);
+  // 2 * 8 * 16 * 32 = 8192 FLOPs over the reused 90 ns median.
+  EXPECT_DOUBLE_EQ(*throughput->ranked.front().ranking.metrics.measuredGflops,
+                   8192.0 / 90.0);
   space.objective.secondaryMetrics.clear();
 
   calls.clear();
