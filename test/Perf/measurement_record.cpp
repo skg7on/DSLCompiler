@@ -93,8 +93,100 @@ TEST(MeasurementRecord, RejectsUnverifiedRecord) {
 
 TEST(MeasurementRecord, RejectsUnknownRecordVersion) {
   auto record = validRecord();
-  record.version = 2;
+  record.version = 3;
   expectValidationError(record, "version");
+}
+
+TEST(MeasurementRecord, RoundTripsTheWorkloadOperationCount) {
+  auto record = validRecord();
+  record.version = 2;
+  record.flops = 8192;
+  record.flopCountSource = "contraction-2mnk-v1";
+  if (llvm::Error error = validateMeasurementRecord(record))
+    FAIL() << llvm::toString(std::move(error));
+
+  auto object = measurementRecordToJson(record);
+  EXPECT_EQ(object.getInteger("flops"), 8192);
+  EXPECT_EQ(object.getString("flop_count_source"), "contraction-2mnk-v1");
+
+  auto decoded =
+      measurementRecordFromJson(llvm::json::Value(std::move(object)));
+  ASSERT_TRUE(bool(decoded)) << llvm::toString(decoded.takeError());
+  EXPECT_EQ(decoded->version, 2u);
+  ASSERT_TRUE(decoded->flops.has_value());
+  EXPECT_EQ(*decoded->flops, 8192u);
+  EXPECT_EQ(decoded->flopCountSource, "contraction-2mnk-v1");
+  EXPECT_EQ(canonicalMeasurementKey(*decoded), canonicalMeasurementKey(record));
+}
+
+TEST(MeasurementRecord, VersionOneRecordsStayReadableWithoutThroughput) {
+  auto record = validRecord();
+  record.version = 1;
+  record.flops.reset();
+  record.flopCountSource.clear();
+  if (llvm::Error error = validateMeasurementRecord(record))
+    FAIL() << llvm::toString(std::move(error));
+
+  auto decoded = measurementRecordFromJson(
+      llvm::json::Value(measurementRecordToJson(record)));
+  ASSERT_TRUE(bool(decoded)) << llvm::toString(decoded.takeError());
+  EXPECT_EQ(decoded->version, 1u);
+  EXPECT_FALSE(decoded->flops.has_value());
+  EXPECT_TRUE(decoded->flopCountSource.empty());
+}
+
+TEST(MeasurementRecord, RejectsMalformedWorkloadOperationCounts) {
+  {
+    auto record = validRecord();
+    record.version = 2;
+    record.flops = 0;
+    record.flopCountSource = "contraction-2mnk-v1";
+    expectValidationError(record, "flops");
+  }
+  {
+    auto record = validRecord();
+    record.version = 2;
+    record.flops = 8192;
+    expectValidationError(record, "flop_count_source");
+  }
+  {
+    auto record = validRecord();
+    record.version = 2;
+    record.flopCountSource = "contraction-2mnk-v1";
+    expectValidationError(record, "flop_count_source");
+  }
+  {
+    // Version 1 never carried throughput; a v1 JSON naming a count is refused
+    // rather than silently reinterpreted.
+    auto record = validRecord();
+    record.version = 2;
+    record.flops = 8192;
+    record.flopCountSource = "contraction-2mnk-v1";
+    auto object = measurementRecordToJson(record);
+    object["version"] = 1;
+    expectJsonError(std::move(object), "flops");
+  }
+}
+
+TEST(MeasurementRecord, CanonicalKeyCoversTheWorkloadOperationCount) {
+  auto base = validRecord();
+  base.version = 2;
+  base.flops = 8192;
+  base.flopCountSource = "contraction-2mnk-v1";
+  const std::string key = canonicalMeasurementKey(base);
+
+  auto changedFlops = base;
+  changedFlops.flops = 8190;
+  EXPECT_NE(canonicalMeasurementKey(changedFlops), key);
+
+  auto changedSource = base;
+  changedSource.flopCountSource = "contraction-2mnk-v2";
+  EXPECT_NE(canonicalMeasurementKey(changedSource), key);
+
+  auto without = base;
+  without.flops.reset();
+  without.flopCountSource.clear();
+  EXPECT_NE(canonicalMeasurementKey(without), key);
 }
 
 TEST(MeasurementRecord, RejectsMissingIdentityFields) {

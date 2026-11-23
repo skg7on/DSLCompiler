@@ -24,8 +24,10 @@
 namespace mlir::llk::perf {
 namespace {
 
-/// Version 1 of the record schema and of the measurement protocol.
-constexpr uint32_t kMeasurementRecordVersion = 1;
+/// Version 2 of the record schema adds the workload operation count. Version 1
+/// records remain readable and report throughput as unavailable.
+constexpr uint32_t kMeasurementRecordVersion = 2;
+constexpr uint32_t kOldestReadableMeasurementRecordVersion = 1;
 constexpr uint32_t kMeasurementProtocolVersion = 1;
 
 llvm::Error recordError(const llvm::Twine &message) {
@@ -269,8 +271,21 @@ llvm::Error validateMeasurementSamples(const MeasurementProtocol &protocol,
 }
 
 llvm::Error validateMeasurementRecord(const MeasurementRecord &record) {
-  if (record.version != kMeasurementRecordVersion)
-    return invalidField("version", "must be 1");
+  if (record.version < kOldestReadableMeasurementRecordVersion ||
+      record.version > kMeasurementRecordVersion)
+    return invalidField("version", "must be 1 or 2");
+  if (record.version == 1 && record.flops)
+    return invalidField("flops", "requires record version 2");
+  if (record.flops) {
+    if (*record.flops == 0)
+      return invalidField("flops", "must be positive");
+    if (llvm::Error error =
+            requireNonEmpty(record.flopCountSource, "flop_count_source"))
+      return error;
+  } else if (!record.flopCountSource.empty()) {
+    return invalidField("flop_count_source",
+                        "must be empty when flops is absent");
+  }
 
   if (llvm::Error error =
           requireNonEmpty(record.executableIdentity, "executable_identity"))
@@ -363,6 +378,10 @@ llvm::json::Object measurementRecordToJson(const MeasurementRecord &record) {
     samples.push_back(sample);
   object["samples_ns"] = std::move(samples);
   object["median_ns"] = record.medianNs;
+  if (record.flops) {
+    object["flops"] = *record.flops;
+    object["flop_count_source"] = record.flopCountSource;
+  }
   object["prediction"] = predictionToJson(record.prediction);
 
   object["source_adapter"] = record.sourceAdapter;
@@ -391,6 +410,25 @@ measurementRecordFromJson(const llvm::json::Value &value) {
           *root, "version", number, {}, std::numeric_limits<uint32_t>::max()))
     return std::move(error);
   record.version = static_cast<uint32_t>(number);
+
+  // Version 1 never carried throughput. A v1 record naming a count is refused
+  // rather than silently reinterpreted under the newer schema.
+  if (record.version == 1 &&
+      (root->get("flops") || root->get("flop_count_source")))
+    return invalidField("flops", "requires record version 2");
+  if (record.version >= 2) {
+    if (const llvm::json::Value *flops = root->get("flops")) {
+      std::optional<int64_t> value = flops->getAsInteger();
+      if (!value || *value < 0)
+        return fieldType("flops", "a nonnegative integer");
+      record.flops = static_cast<uint64_t>(*value);
+      if (llvm::Error error = readStringField(*root, "flop_count_source",
+                                              record.flopCountSource))
+        return std::move(error);
+    } else if (root->get("flop_count_source")) {
+      return missingField("flops");
+    }
+  }
 
   if (llvm::Error error = readStringField(*root, "executable_identity",
                                           record.executableIdentity))
@@ -551,7 +589,7 @@ measurementRecordFromJson(const llvm::json::Value &value) {
 
 std::string canonicalMeasurementKey(const MeasurementRecord &record) {
   std::string key;
-  appendField(key, "measurement-record-v1");
+  appendField(key, "measurement-record-v2");
   appendField(key, std::to_string(record.version));
   appendField(key, record.executableIdentity);
   appendField(key, record.targetIdentity);
@@ -571,6 +609,9 @@ std::string canonicalMeasurementKey(const MeasurementRecord &record) {
   appendField(key, record.verification.fixtureContent);
   appendField(key, record.verification.verifierVersion);
   appendField(key, record.verification.numericalContract);
+  appendField(key,
+              record.flops ? std::to_string(*record.flops) : std::string());
+  appendField(key, record.flopCountSource);
   appendField(key, record.sourceAdapter);
   appendField(key, record.workloadContract);
   appendField(key, record.candidateBindings);

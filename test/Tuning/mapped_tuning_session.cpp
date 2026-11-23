@@ -1242,9 +1242,11 @@ TEST(MappedTuningSessionTest,
         return llvm::createStringError("wrong output");
     return llvm::Error::success();
   };
+  std::optional<mlir::llk::perf::MeasurementRecord> lastRecord;
   options.measurement.recordSink =
       [&](const mlir::llk::perf::MeasurementRecord &r) -> llvm::Error {
     calls.push_back("persist");
+    lastRecord = r;
     EXPECT_TRUE(r.verified);
     EXPECT_EQ(r.samplesNs, (std::vector<double>{80.0, 100.0, 90.0}));
     EXPECT_EQ(r.medianNs, 90.0);
@@ -1340,6 +1342,34 @@ TEST(MappedTuningSessionTest,
   EXPECT_EQ(reused->ranked.front().ranking.metrics.measuredNs, 90.0);
   for (const auto &placement : reused->ranked.front().plan.placements)
     EXPECT_FALSE(placement.measuredCycles);
+
+  // The persisted count is part of the reusable evidence. A record whose
+  // count differs from the current workload is a miss, never a source of
+  // throughput derived from the wrong work.
+  ASSERT_TRUE(lastRecord.has_value());
+  ASSERT_TRUE(lastRecord->flops.has_value());
+  EXPECT_EQ(*lastRecord->flops, 8192u);
+  EXPECT_EQ(lastRecord->flopCountSource, "contraction-2mnk-v1");
+  auto mismatched = *lastRecord;
+  mismatched.flops = *lastRecord->flops + 2;
+  if (llvm::Error error = store.write(mismatched))
+    FAIL() << llvm::toString(std::move(error));
+  calls.clear();
+  auto remeasured = run();
+  ASSERT_TRUE(bool(remeasured)) << llvm::toString(remeasured.takeError());
+  ASSERT_EQ(remeasured->ranked.size(), 1u);
+  EXPECT_EQ(remeasured->measurementRecordHits, 0u);
+  EXPECT_EQ(remeasured->measurementRecordMisses, 1u);
+  EXPECT_EQ(remeasured->measurementRecordsWritten, 1u);
+  EXPECT_EQ(calls, (std::vector<std::string>{"inputs", "measure", "verify",
+                                             "persist"}));
+  ASSERT_FALSE(remeasured->measurementDiagnostics.empty());
+  EXPECT_NE(remeasured->measurementDiagnostics.front().find("operation count"),
+            std::string::npos)
+      << remeasured->measurementDiagnostics.front();
+  ASSERT_TRUE(remeasured->ranked.front().ranking.metrics.measuredGflops);
+  EXPECT_DOUBLE_EQ(*remeasured->ranked.front().ranking.metrics.measuredGflops,
+                   8192.0 / 90.0);
 
   // Throughput is derived from the workload count and the verified median, so
   // a measured_gflops objective is satisfiable without a provider supplying it.

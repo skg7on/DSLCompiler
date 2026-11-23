@@ -612,6 +612,20 @@ auto makeCompletePlanEvaluator(const CandidateInstance &instance,
   };
 }
 
+/// A stored record may only supply latency when it was taken under the same
+/// workload operation count. The count does not change the executable, so the
+/// store key alone cannot distinguish it; a mismatch is a miss, not evidence.
+bool recordMatchesOperationCount(
+    const perf::MeasurementRecord &record,
+    const std::optional<workload::WorkloadOperationCount> &count) {
+  if (!record.flops && !count)
+    return true;
+  if (!record.flops || !count)
+    return false;
+  return *record.flops == count->flops &&
+         record.flopCountSource == count->provenance;
+}
+
 llvm::Error measureSelectedCandidates(
     ModuleOp source, const perf::SearchSpace &space,
     const mapping::MappingTarget &target, const MappedTuningOptions &options,
@@ -811,6 +825,14 @@ llvm::Error measureSelectedCandidates(
       cached = std::move(*found);
       if (!cached)
         report.measurementRecordMisses++;
+      else if (!recordMatchesOperationCount(*cached,
+                                            instance->operationCount)) {
+        report.measurementDiagnostics.push_back(
+            "measurement_reuse: the stored record's operation count does not "
+            "match the current workload; measuring again");
+        cached.reset();
+        report.measurementRecordMisses++;
+      }
     }
     perf::CandidateMetrics metrics;
     std::vector<double> samples;
@@ -887,6 +909,10 @@ llvm::Error measureSelectedCandidates(
     }
     if (!cached && measurement.measureDetailed && measurement.store) {
       record.verified = true;
+      if (instance->operationCount) {
+        record.flops = instance->operationCount->flops;
+        record.flopCountSource = instance->operationCount->provenance;
+      }
       record.samplesNs = std::move(samples);
       record.medianNs = *metrics.measuredNs;
       record.timestampUtc =

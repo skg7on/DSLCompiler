@@ -159,6 +159,9 @@ struct MappedTuningReport {
   uint64_t measurementRecordHits = 0;
   uint64_t measurementRecordMisses = 0;
   uint64_t measurementRecordsWritten = 0;
+  /// Reuse refusals that are not errors but must stay visible: a stored record
+  /// whose operation count no longer matches the current workload.
+  std::vector<std::string> measurementDiagnostics;
   std::vector<MappedTuningCandidate> ranked;
   std::vector<MappedTuningCandidate> unrankable;
   std::vector<perf::TuningResult> rejected;
