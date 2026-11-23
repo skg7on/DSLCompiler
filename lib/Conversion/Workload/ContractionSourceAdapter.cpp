@@ -487,6 +487,25 @@ public:
     return realizedContractionFacts(selectedRoot, space, candidate);
   }
 
+  /// A contraction counts two FLOPs per multiply-accumulate over the workload
+  /// extent, once per right-hand arm. The realized contraction facts are tile
+  /// narrowed and padded, so the count reads `originalWorkload`, never them.
+  /// A symbolic axis is zero there, which leaves the count undefined rather
+  /// than claiming zero work.
+  std::optional<WorkloadOperationCount>
+  operationCount(const perf::BindingFacts &facts) const override {
+    if (!facts.originalWorkload || facts.contractions.empty())
+      return std::nullopt;
+    const perf::WorkloadShape &workload = *facts.originalWorkload;
+    if (workload.M <= 0 || workload.N <= 0 || workload.K <= 0)
+      return std::nullopt;
+    const uint64_t flops = 2ull * static_cast<uint64_t>(workload.M) *
+                           static_cast<uint64_t>(workload.N) *
+                           static_cast<uint64_t>(workload.K) *
+                           static_cast<uint64_t>(facts.contractions.size());
+    return WorkloadOperationCount{flops, "contraction-2mnk-v1"};
+  }
+
   llvm::Expected<SourceRealization>
   realize(ModuleOp clone, Operation *selectedRoot,
           const WorkloadContract &contract, const perf::SearchSpace &space,

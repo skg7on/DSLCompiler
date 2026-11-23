@@ -418,6 +418,9 @@ instantiateAdapterSource(ModuleOp source, const perf::SearchSpace &space,
                           options.machine ? *options.machine : emptyMachine);
   if (!legality.legal)
     return error("candidate is illegal: " + legality.reason);
+  // The source family is the authority on whether the workload has a canonical
+  // operation count. Capture it before realization, which may replace the root.
+  instance.operationCount = (*adapter)->operationCount(*realized);
   // Realization may replace the selected root or its entire source function.
   // Capture identity while the selected operation is still alive.
   const std::string symbol = enclosingSymbol(*instance.module, *root);

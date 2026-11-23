@@ -23,6 +23,7 @@
 #include "llvm/Support/Error.h"
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -50,6 +51,10 @@ struct CandidateInstance {
   perf::BindingFacts bindingFacts;
   /// Populated by the contract-based source path; no contraction facts needed.
   workload::WorkloadContract workloadContract;
+  /// The canonical workload operation count the source family defines, if any.
+  /// It describes workload work, so measured throughput can be derived from it
+  /// without trusting a plan's padded realized work.
+  std::optional<workload::WorkloadOperationCount> operationCount;
   /// The ownership schema the adapter declared for these bindings, so a later
   /// stage can complete the receipt without re-resolving the source root.
   std::vector<workload::ParameterBinding> schema;
