@@ -364,9 +364,6 @@ static int writeLegacyResults(const std::string &path,
     schedule["grain_size"] = c.grain_size;
     entry["schedule"] = std::move(schedule);
 
-    // Record measured gflops as metadata
-    entry["measured_gflops"] = c.gflops;
-
     entries.push_back(std::move(entry));
   }
 
@@ -1166,8 +1163,7 @@ int runMappedSearch(ModuleOp source, const mlir::llk::perf::SearchSpace &space,
       record.warmup = fixture ? static_cast<unsigned>(fixture->warmup) : 0;
       record.repeat = fixture ? static_cast<unsigned>(fixture->repeat) : 0;
       record.medianNs = *candidate.ranking.metrics.measuredNs;
-      record.measuredGflops =
-          candidate.ranking.metrics.measuredGflops.value_or(0.0);
+      record.measuredGflops = candidate.ranking.metrics.measuredGflops;
     }
     if (!tuneCandidateArtifacts.empty()) {
       std::string dir = tuneCandidateArtifacts + "/" + record.candidate.id;

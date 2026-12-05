@@ -246,7 +246,7 @@ std::string yamlOf(llvm::ArrayRef<ScheduleRecord> records) {
 TEST(ScheduleRecord, WritesTheIdentityShapeAndTileDecisions) {
   std::string yaml = yamlOf(sampleRecord());
 
-  EXPECT_NE(yaml.find("schema_version: 1\n"), std::string::npos);
+  EXPECT_NE(yaml.find("schema_version: 2\n"), std::string::npos);
   EXPECT_NE(yaml.find("workload: fused_swiglu\n"), std::string::npos);
   EXPECT_NE(yaml.find("target: x86-avx2-cpu\n"), std::string::npos);
   EXPECT_NE(yaml.find("machine: machines/x86-avx2-v2.yaml\n"),
@@ -293,12 +293,28 @@ TEST(ScheduleRecord, WritesMeasurementWhenPresent) {
   EXPECT_NE(yaml.find("  measured_gflops: 540.0\n"), std::string::npos);
 }
 
+/// Latency without a workload operation count is a complete measurement; the
+/// throughput key must be omitted rather than reported as zero.
+TEST(ScheduleRecord, WritesMeasurementWithoutThroughputOmittingTheFlops) {
+  ScheduleRecord record = sampleRecord();
+  record.measured = true;
+  record.warmup = 5;
+  record.repeat = 30;
+  record.medianNs = 98765.0;
+  record.measuredGflops.reset();
+
+  std::string yaml = yamlOf(record);
+  EXPECT_NE(yaml.find("  measured: true\n"), std::string::npos);
+  EXPECT_NE(yaml.find("  median_ns: 98765.0\n"), std::string::npos);
+  EXPECT_EQ(yaml.find("measured_gflops"), std::string::npos);
+}
+
 TEST(ScheduleRecord, SeparatesMultipleRecordsIntoDocuments) {
   std::string yaml = yamlOf({sampleRecord(), sampleRecord()});
   EXPECT_NE(yaml.find("\n---\n"), std::string::npos);
-  size_t first = yaml.find("schema_version: 1");
+  size_t first = yaml.find("schema_version: 2");
   ASSERT_NE(first, std::string::npos);
-  EXPECT_NE(yaml.find("schema_version: 1", first + 1), std::string::npos);
+  EXPECT_NE(yaml.find("schema_version: 2", first + 1), std::string::npos);
 }
 
 //===----------------------------------------------------------------------===//
@@ -467,7 +483,7 @@ TEST(TuningSession, BuildsScheduleRecordsWithTileDecisions) {
   ASSERT_EQ(records.size(), 1u);
 
   const ScheduleRecord &record = records.front();
-  EXPECT_EQ(record.schemaVersion, 1u);
+  EXPECT_EQ(record.schemaVersion, 2u);
   EXPECT_EQ(record.workload, "fused_swiglu");
   EXPECT_EQ(record.target, "x86-avx2");
   EXPECT_EQ(record.machine, "machines/x86-avx2-v2.yaml");
