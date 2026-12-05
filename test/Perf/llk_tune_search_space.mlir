@@ -33,7 +33,7 @@ micro.search_space @fused_swiglu_M8_N64_K64 attributes {workload = "fused_swiglu
 
 // The YAML output: one record carrying the workload identity, machine
 // identity, tile decisions, and predicted metrics.
-// YAML: schema_version: 1
+// YAML: schema_version: 2
 // YAML: workload: fused_swiglu
 // YAML: target: x86-avx2
 // YAML: machine: {{.*}}machines/x86-avx2-v2.yaml
