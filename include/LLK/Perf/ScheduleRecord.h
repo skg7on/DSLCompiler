@@ -42,7 +42,9 @@ namespace mlir::llk::perf {
 
 /// The YAML schema version this build writes. Bump it when a change makes an
 /// older record mean something different rather than merely adding a key.
-inline constexpr uint32_t kScheduleSchemaVersion = 1;
+/// Version 2 makes measured throughput optional: an unset throughput omits the
+/// key instead of writing a zero.
+inline constexpr uint32_t kScheduleSchemaVersion = 2;
 
 /// One selected schedule.
 struct ScheduleRecord {
@@ -71,7 +73,9 @@ struct ScheduleRecord {
   unsigned warmup = 0;
   unsigned repeat = 0;
   double medianNs = 0.0;
-  double measuredGflops = 0.0;
+  /// Throughput over the workload's declared operation count. Absent when the
+  /// source defines no count; an unset value omits the key, never a zero.
+  std::optional<double> measuredGflops;
 
   /// Reference to the frozen mapped choice, present only for target-aware
   /// tuning. Paths are caller-selected and are not part of plan identity.

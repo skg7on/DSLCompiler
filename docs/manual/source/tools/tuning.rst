@@ -25,7 +25,7 @@ Choose a workflow
      - Synthetic workload binding and predicted schedule YAML; does not preserve arbitrary original-source semantics
    * - Legacy shape grid
      - No ``--input``
-     - Existing JSON schedule entries; no measured winner is established by the zero GFLOPS scores
+     - Existing JSON schedule entries with predicted schedules; no measurement is established
 
 ``--input`` is the search-space file option; ``--search-space`` is not an alias.
 Keep exactly one search space in the input. ``--search=grid`` or ``random`` chooses
@@ -198,8 +198,20 @@ The report and measurement sidecar expose ``measurement_record_hits``,
 hits do not consume that count. Candidate traversal and ``measure-top`` bounds
 still apply. Sidecar latency origins are ``measured_runtime`` or
 ``measured_record``; static candidate metrics retain their existing static
-origins (the session origin is ``predicted_static``). A record supplies only
-whole-kernel latency; it cannot supply missing throughput or event-level cycles.
+origins (the session origin is ``predicted_static``). A record supplies
+whole-kernel latency and, when the source declares an operation count, a
+derived measured throughput; it never supplies event-level cycles.
+
+Measured throughput is the workload's declared operation count divided by the
+verified median latency, where one FLOP per nanosecond is one GFLOP/s. The
+contraction family declares ``2 * M * N * K`` FLOPs per right-hand arm with
+provenance ``contraction-2mnk-v1``; the count reads the workload extents, never
+a tile-narrowed or padded plan. A family with no canonical count — the
+elementwise family, or a contraction with a symbolic extent — omits the
+``measured_gflops`` key rather than writing zero, and a ``measured_gflops``
+objective then leaves the candidate unrankable with a diagnostic naming the
+missing count. The persisted record carries the count and its provenance; a
+record whose count no longer matches the current workload is a miss, not reused.
 
 For API users, ``measureDetailed`` returns raw samples and aggregate metrics;
 it is mutually exclusive with the existing aggregate ``measure`` callback.
@@ -240,15 +252,16 @@ produce a successful session/output operation; inspect rejection counts.
 Persistence and compatibility
 -----------------------------
 
-Schedule YAML remains schema 1 and is distinct from the legacy JSON
+Schedule YAML uses schema 2 and is distinct from the legacy JSON
 ``schedules/schedule_db.json``. Use target-aware JSON reports and candidate
 artifacts for complete bindings/selected plans and frozen replay; do not infer
 complete mapped provenance from compatibility YAML alone.
 
 Without ``--mapping-target``, Micro mode synthesizes compatibility workloads.
 Without ``--input``, the legacy fixed shape grid writes up to three JSON entries
-with zero measured GFLOPS. ``--dry-run`` previews the grid and still writes it.
-Neither mode establishes the fastest executable for arbitrary original source.
+with predicted schedules and no measured throughput. ``--dry-run`` previews the
+grid and still writes it. Neither mode establishes the fastest executable for
+arbitrary original source.
 
 .. code-block:: bash
 

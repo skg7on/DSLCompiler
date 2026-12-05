@@ -655,6 +655,133 @@ TEST(CandidateInstantiationTest, RejectsAnOfferedAxisItCannotRealize) {
       std::string::npos);
 }
 
+/// A measured candidate's throughput is only well defined when the source
+/// family declares a canonical workload operation count. Contraction work is
+/// `2 * M * N * K` FLOPs per arm; the count describes workload work, never a
+/// tile-narrowed or padded plan extent.
+TEST(CandidateInstantiationTest,
+     ContractionInstanceCarriesTheWorkloadFlopCount) {
+  mlir::DialectRegistry registry;
+  registry.insert<mlir::llk::LLKDialect, mlir::micro::MicroDialect,
+                  mlir::func::FuncDialect, mlir::linalg::LinalgDialect,
+                  mlir::tensor::TensorDialect, mlir::arith::ArithDialect>();
+  mlir::MLIRContext context(registry);
+  context.loadAllAvailableDialects();
+  std::string path = std::string(LLK_SOURCE_DIR) +
+                     "/test/Tuning/Inputs/issue129/two_roots.mlir";
+  auto buffer = llvm::MemoryBuffer::getFile(path);
+  ASSERT_TRUE(bool(buffer)) << buffer.getError().message();
+  auto source =
+      mlir::parseSourceString<mlir::ModuleOp>((*buffer)->getBuffer(), &context);
+  ASSERT_TRUE(source);
+
+  mlir::llk::perf::WorkloadShape shape;
+  shape.M = 8;
+  shape.N = 16;
+  shape.K = 32;
+  mlir::llk::machine::MachineModel machine;
+  mlir::llk::tuning::CandidateInstantiationOptions options;
+  options.sourceSymbol = "two_roots";
+  options.sourceRootOrdinal = 1;
+  options.machine = &machine;
+  auto instance = mlir::llk::tuning::instantiateCandidate(
+      *source, testSpace(), candidate(8), shape, options);
+  ASSERT_TRUE(bool(instance)) << llvm::toString(instance.takeError());
+  ASSERT_TRUE(instance->operationCount.has_value())
+      << "a static contraction must declare a canonical operation count";
+  EXPECT_EQ(instance->operationCount->flops, 2u * 8u * 16u * 32u);
+  EXPECT_EQ(instance->operationCount->provenance, "contraction-2mnk-v1");
+}
+
+/// Elementwise work has no canonical FLOP convention, so no count travels with
+/// the instance. Throughput stays unavailable rather than being invented.
+TEST(CandidateInstantiationTest,
+     ElementwiseInstanceCarriesNoWorkloadFlopCount) {
+  mlir::DialectRegistry registry;
+  registry.insert<mlir::llk::LLKDialect, mlir::micro::MicroDialect,
+                  mlir::func::FuncDialect, mlir::linalg::LinalgDialect,
+                  mlir::tensor::TensorDialect, mlir::arith::ArithDialect>();
+  mlir::MLIRContext context(registry);
+  context.loadAllAvailableDialects();
+  std::string path = std::string(LLK_SOURCE_DIR) +
+                     "/test/Tuning/Inputs/framework/elementwise.mlir";
+  auto buffer = llvm::MemoryBuffer::getFile(path);
+  ASSERT_TRUE(bool(buffer)) << buffer.getError().message();
+  auto source =
+      mlir::parseSourceString<mlir::ModuleOp>((*buffer)->getBuffer(), &context);
+  ASSERT_TRUE(source);
+
+  llvm::StringRef adapterKey = "linalg-elementwise-v1";
+  mlir::llk::workload::SourceAdapterRegistry adapters =
+      mlir::llk::workload::makeDefaultSourceAdapters();
+  auto root = mlir::llk::workload::selectSourceRoot(*source, {"elementwise", 0},
+                                                    adapters, adapterKey);
+  ASSERT_TRUE(bool(root)) << llvm::toString(root.takeError());
+  auto adapter = adapters.resolve(*root, adapterKey);
+  ASSERT_TRUE(bool(adapter)) << llvm::toString(adapter.takeError());
+  auto contract = (*adapter)->describe(*root);
+  ASSERT_TRUE(bool(contract)) << llvm::toString(contract.takeError());
+
+  mlir::llk::perf::SearchSpace space;
+  space.name = "elementwise";
+  mlir::llk::perf::Candidate point;
+  point.id = mlir::llk::perf::computeCandidateId({}, {});
+  mlir::llk::tuning::CandidateInstantiationOptions options;
+  options.sourceSymbol = "elementwise";
+  options.adapterKey = adapterKey.str();
+  auto instance = mlir::llk::tuning::instantiateCandidate(
+      *source, space, point, *contract, options, adapters);
+  ASSERT_TRUE(bool(instance)) << llvm::toString(instance.takeError());
+  EXPECT_FALSE(instance->operationCount.has_value());
+}
+
+/// A symbolic extent has no concrete work extent, so the count is undefined
+/// until a shape sample supplies one. It must not be reported as zero work.
+TEST(CandidateInstantiationTest,
+     SymbolicExtentsLeaveTheWorkloadFlopCountUndefined) {
+  mlir::DialectRegistry registry;
+  registry.insert<mlir::llk::LLKDialect, mlir::micro::MicroDialect,
+                  mlir::func::FuncDialect, mlir::linalg::LinalgDialect,
+                  mlir::tensor::TensorDialect, mlir::arith::ArithDialect>();
+  mlir::MLIRContext context(registry);
+  context.loadAllAvailableDialects();
+  std::string path = std::string(LLK_SOURCE_DIR) +
+                     "/test/Tuning/Inputs/issue198/dynamic_matmul.mlir";
+  auto buffer = llvm::MemoryBuffer::getFile(path);
+  ASSERT_TRUE(bool(buffer)) << buffer.getError().message();
+  auto source =
+      mlir::parseSourceString<mlir::ModuleOp>((*buffer)->getBuffer(), &context);
+  ASSERT_TRUE(source);
+
+  mlir::llk::workload::SourceAdapterRegistry adapters =
+      mlir::llk::workload::makeDefaultSourceAdapters();
+  auto root = mlir::llk::workload::selectSourceRoot(
+      *source, {"matmul", 0}, adapters, "llk-contraction-v1");
+  ASSERT_TRUE(bool(root)) << llvm::toString(root.takeError());
+  auto adapter = adapters.resolve(*root, "llk-contraction-v1");
+  ASSERT_TRUE(bool(adapter)) << llvm::toString(adapter.takeError());
+  auto contract = (*adapter)->describe(*root);
+  ASSERT_TRUE(bool(contract)) << llvm::toString(contract.takeError());
+
+  auto space = testSpace();
+  space.workload = "matmul";
+  for (auto &param : space.params)
+    if (param.name == "tail_policy")
+      param.choices = {mlir::llk::perf::SearchChoice("bounded")};
+  auto point = candidate(8);
+  point.symbolicValues["tail_policy"] = "bounded";
+  point.id =
+      mlir::llk::perf::computeCandidateId(point.values, point.symbolicValues);
+  mlir::llk::machine::MachineModel machine;
+  mlir::llk::tuning::CandidateInstantiationOptions options;
+  options.sourceSymbol = "matmul";
+  options.machine = &machine;
+  auto instance = mlir::llk::tuning::instantiateCandidate(
+      *source, space, point, *contract, options, adapters);
+  ASSERT_TRUE(bool(instance)) << llvm::toString(instance.takeError());
+  EXPECT_FALSE(instance->operationCount.has_value());
+}
+
 TEST(CandidateInstantiationTest,
      SyntheticModeIsExplicitAndUsesTheLegacyBinder) {
   mlir::DialectRegistry registry;

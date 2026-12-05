@@ -216,3 +216,23 @@ with tempfile.TemporaryDirectory(prefix="llk-generic-tune-") as temp:
         unknown_adapter.stdout + unknown_adapter.stderr)
     assert "unknown_source_adapter" in unknown_adapter.stderr, (
         unknown_adapter.stderr)
+
+    # Elementwise declares no canonical operation count, so a measured run
+    # records latency only and omits measured_gflops rather than a zero.
+    measured_schedule = root / "measured-schedule.yaml"
+    measured_report = root / "measured-report.json"
+    measured_fixture = (
+        repo / "test/Tuning/Inputs/framework/elementwise_measurement_inputs.json")
+    run([
+        tune, f"--input={source}", "--mapping-mode=exact",
+        "--mapping-backend=reference", "--candidate-source=semantic",
+        "--source-symbol=elementwise", f"--source-adapter={adapter}",
+        "--top-k=1", f"--output={measured_schedule}",
+        f"--mapping-report={measured_report}",
+        "--measure-top=1", f"--measurement-inputs={measured_fixture}",
+        *common,
+    ])
+    measured_yaml = measured_schedule.read_text()
+    assert "measured: true" in measured_yaml, measured_yaml
+    assert "median_ns:" in measured_yaml, measured_yaml
+    assert "measured_gflops" not in measured_yaml, measured_yaml

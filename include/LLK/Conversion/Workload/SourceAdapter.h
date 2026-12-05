@@ -37,6 +37,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -84,6 +85,16 @@ struct SourceSelection {
   uint64_t rootOrdinal = 0;
 };
 
+/// A canonical workload operation count, used to derive measured throughput.
+/// The count describes workload work: padding and realized tile choices never
+/// enter it. A family with no canonical counting convention declares none.
+struct WorkloadOperationCount {
+  /// Floating-point operations. One multiply-accumulate is two FLOPs.
+  uint64_t flops = 0;
+  /// Stable name of the counting convention, e.g. "contraction-2mnk-v1".
+  std::string provenance;
+};
+
 /// The outcome of realizing one candidate: the emitted kernel, which stays
 /// owned by the caller's clone, plus the receipt of what was realized.
 struct SourceRealization {
@@ -125,6 +136,16 @@ public:
   realizedFacts(mlir::Operation *selectedRoot, const WorkloadContract &contract,
                 const perf::SearchSpace &space,
                 const perf::Candidate &candidate) const;
+
+  /// The canonical operation count defined by this family for `facts`, or
+  /// nullopt when the family defines none or a required extent is not
+  /// concrete. The count is workload work, so a tile-narrowed or padded plan
+  /// extent is never substituted for it. The default defines no count.
+  virtual std::optional<WorkloadOperationCount>
+  operationCount(const perf::BindingFacts &facts) const {
+    (void)facts;
+    return std::nullopt;
+  }
 
   /// Realizes `candidate` inside `clone`, appending a receipt entry only for
   /// each binding it actually realized. The returned kernel is owned by

@@ -164,7 +164,8 @@ void writeScheduleYaml(llvm::raw_ostream &os, const ScheduleRecord &record) {
   os << "  warmup: " << record.warmup << "\n";
   os << "  repeat: " << record.repeat << "\n";
   os << "  median_ns: " << fixed(record.medianNs, 1) << "\n";
-  os << "  measured_gflops: " << fixed(record.measuredGflops, 1) << "\n";
+  if (record.measuredGflops)
+    os << "  measured_gflops: " << fixed(*record.measuredGflops, 1) << "\n";
 }
 
 void writeScheduleYaml(llvm::raw_ostream &os,

@@ -14,7 +14,10 @@ concurrency:
 jobs:
   coverage:
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    # A cold GCC LLVM cache can take nearly two hours before the project build
+    # starts, and the Debug + --coverage project build is slower than the
+    # Release build. Allow enough headroom for the cold cache to warm once.
+    timeout-minutes: 240
     permissions:
       contents: write
 

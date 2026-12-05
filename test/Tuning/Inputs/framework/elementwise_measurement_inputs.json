@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "warmup": 1,
+  "repeat": 3,
+  "inputs": [
+    {"dtype": "f32", "shape": [8, 16], "data": 1},
+    {"dtype": "f32", "shape": [8, 16], "data": 2},
+    {"dtype": "f32", "shape": [8, 16], "data": 0}
+  ],
+  "outputs": [
+    {"dtype": "f32", "shape": [8, 16], "data": 3,
+     "absolute_tolerance": 0, "relative_tolerance": 0}
+  ]
+}

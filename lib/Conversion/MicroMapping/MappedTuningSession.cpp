@@ -612,6 +612,20 @@ auto makeCompletePlanEvaluator(const CandidateInstance &instance,
   };
 }
 
+/// A stored record may only supply latency when it was taken under the same
+/// workload operation count. The count does not change the executable, so the
+/// store key alone cannot distinguish it; a mismatch is a miss, not evidence.
+bool recordMatchesOperationCount(
+    const perf::MeasurementRecord &record,
+    const std::optional<workload::WorkloadOperationCount> &count) {
+  if (!record.flops && !count)
+    return true;
+  if (!record.flops || !count)
+    return false;
+  return *record.flops == count->flops &&
+         record.flopCountSource == count->provenance;
+}
+
 llvm::Error measureSelectedCandidates(
     ModuleOp source, const perf::SearchSpace &space,
     const mapping::MappingTarget &target, const MappedTuningOptions &options,
@@ -811,6 +825,14 @@ llvm::Error measureSelectedCandidates(
       cached = std::move(*found);
       if (!cached)
         report.measurementRecordMisses++;
+      else if (!recordMatchesOperationCount(*cached,
+                                            instance->operationCount)) {
+        report.measurementDiagnostics.push_back(
+            "measurement_reuse: the stored record's operation count does not "
+            "match the current workload; measuring again");
+        cached.reset();
+        report.measurementRecordMisses++;
+      }
     }
     perf::CandidateMetrics metrics;
     std::vector<double> samples;
@@ -850,6 +872,15 @@ llvm::Error measureSelectedCandidates(
       metrics = (**observed).metrics;
       samples = std::move((**observed).samplesNs);
     }
+    // Throughput is derived from the workload's declared operation count and
+    // the verified latency. A provider cannot introduce its own GFLOPS, and a
+    // workload without a canonical count leaves throughput unavailable rather
+    // than reporting zero. One FLOP/ns is one GFLOP/s.
+    metrics.measuredGflops.reset();
+    if (instance->operationCount && metrics.measuredNs)
+      metrics.measuredGflops =
+          static_cast<double>(instance->operationCount->flops) /
+          *metrics.measuredNs;
     if (auto error =
             measurement.verify(candidate, buffers->inputs, buffers->outputs)) {
       reject("measurement verification: ", std::move(error));
@@ -878,6 +909,10 @@ llvm::Error measureSelectedCandidates(
     }
     if (!cached && measurement.measureDetailed && measurement.store) {
       record.verified = true;
+      if (instance->operationCount) {
+        record.flops = instance->operationCount->flops;
+        record.flopCountSource = instance->operationCount->provenance;
+      }
       record.samplesNs = std::move(samples);
       record.medianNs = *metrics.measuredNs;
       record.timestampUtc =
@@ -1193,9 +1228,23 @@ runMappedTuningSessionImpl(ModuleOp source, const perf::SearchSpace &space,
         available &=
             bool(perf::resolveMetric(it->ranking.metrics, secondary).value);
       if (!available) {
+        // A workload with no canonical operation count has no measurable
+        // throughput. Name that gap rather than reporting a generic miss: the
+        // latency is real and the missing fact is the count.
+        const bool throughputObjective =
+            space.objective.primaryMetric == "measured_gflops" ||
+            llvm::is_contained(space.objective.secondaryMetrics,
+                               "measured_gflops");
+        const bool measuredWithoutCount = throughputObjective &&
+                                          it->ranking.metrics.measuredNs &&
+                                          !it->ranking.metrics.measuredGflops;
         it->ranking.rejectionReason =
-            "measurement_unavailable: candidate has no value for every "
-            "objective metric";
+            measuredWithoutCount
+                ? "measurement_unavailable: measured_gflops requires a "
+                  "workload operation count, which this source does not "
+                  "declare"
+                : "measurement_unavailable: candidate has no value for every "
+                  "objective metric";
         report.unrankable.push_back(std::move(*it));
         it = report.ranked.erase(it);
       } else {

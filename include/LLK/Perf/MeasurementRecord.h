@@ -28,6 +28,7 @@
 #include "llvm/Support/JSON.h"
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -63,7 +64,9 @@ struct VerificationIdentity {
 };
 
 struct MeasurementRecord {
-  uint32_t version = 1;
+  /// Version 2 adds the workload operation count. Version 1 records stay
+  /// readable and report throughput as unavailable.
+  uint32_t version = 2;
   /// Complete canonical executable identity; the hash below is an index only.
   std::string executableIdentity;
   std::string executableHash;
@@ -76,6 +79,11 @@ struct MeasurementRecord {
   std::vector<double> samplesNs;
   double medianNs = 0.0;
   CandidateMetrics prediction;
+  /// The workload operation count used to derive measured throughput, when the
+  /// source family declares one. `flopCountSource` names the counting
+  /// convention so a changed convention cannot reuse the old throughput.
+  std::optional<uint64_t> flops;
+  std::string flopCountSource;
   std::string sourceAdapter;
   std::string workloadContract;
   std::string candidateBindings;
