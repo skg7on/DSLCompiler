@@ -418,10 +418,10 @@ measurementRecordFromJson(const llvm::json::Value &value) {
     return invalidField("flops", "requires record version 2");
   if (record.version >= 2) {
     if (const llvm::json::Value *flops = root->get("flops")) {
-      std::optional<int64_t> value = flops->getAsInteger();
-      if (!value || *value < 0)
+      std::optional<int64_t> rawFlops = flops->getAsInteger();
+      if (!rawFlops || *rawFlops < 0)
         return fieldType("flops", "a nonnegative integer");
-      record.flops = static_cast<uint64_t>(*value);
+      record.flops = static_cast<uint64_t>(*rawFlops);
       if (llvm::Error error = readStringField(*root, "flop_count_source",
                                               record.flopCountSource))
         return std::move(error);
