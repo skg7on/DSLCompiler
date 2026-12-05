@@ -253,3 +253,18 @@ with tempfile.TemporaryDirectory(prefix="llk-mapped-tune-") as temp:
     assert "measured: true" in measured_schedule.read_text()
     assert "warmup: 1" in measured_schedule.read_text()
     assert "repeat: 5" in measured_schedule.read_text()
+
+    # A static contraction declares 2*M*N*K FLOPs, so the schedule records
+    # throughput derived from the verified median, not a provider or a zero.
+    measured_yaml = measured_schedule.read_text()
+    assert "median_ns:" in measured_yaml, measured_yaml
+    assert "measured_gflops:" in measured_yaml, measured_yaml
+    median_ns = float(next(
+        line.split("median_ns:", 1)[1].strip()
+        for line in measured_yaml.splitlines() if "median_ns:" in line))
+    measured_gflops = float(next(
+        line.split("measured_gflops:", 1)[1].strip()
+        for line in measured_yaml.splitlines() if "measured_gflops:" in line))
+    expected_gflops = 2 * 8 * 16 * 32 / median_ns  # one FLOP/ns == one GFLOP/s
+    assert abs(measured_gflops - expected_gflops) <= 0.06, (
+        measured_gflops, expected_gflops, median_ns)
